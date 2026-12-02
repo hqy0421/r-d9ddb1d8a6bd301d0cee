@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -10,12 +11,20 @@ from .imposition import Stock, trim_fits
 from .job import Job
 from .manuscript import Page
 from .output import export_job, preflight
+from .cutlines import CuttingSpec, evaluate_signature
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 INK = "#23352d"
 PAPER = "#fffdf7"
 WASH = "#e6eee7"
 BAND = "#355c4d"
+CUT_LINE = "#1f5f8b"
+CUT_CONFLICT = "#c0392b"
+ZONE_GRIPPER_FILL = "#f2c6b4"
+ZONE_FOLD_FILL = "#f3dfae"
+ZONE_GRIPPER_EDGE = "#a33a24"
+ZONE_FOLD_EDGE = "#9a6b12"
+FOCUS = "#7b1fa2"
 
 
 class Workbench:
@@ -28,6 +37,10 @@ class Workbench:
         self.mode = tk.StringVar(value="Front")
         self.status = tk.StringVar()
         self.caption = tk.StringVar()
+        self.focus_line = None
+        self.focus_zone = None
+        self.issues = ()
+        self.current_plan = None
 
         root.geometry("1110x720")
         root.minsize(870, 500)
@@ -83,6 +96,8 @@ class Workbench:
         self.canvas = tk.Canvas(workspace, background=WASH, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, pady=(10, 0))
         self.canvas.bind("<Configure>", self.draw)
+        self.canvas.tag_bind("cutline", "<Button-1>", self.on_canvas_pick)
+        self.canvas.tag_bind("noink-zone", "<Button-1>", self.on_canvas_pick)
         ttk.Label(root, textvariable=self.status, padding=(12, 8)).pack(fill="x")
         self.refresh()
 
@@ -109,6 +124,8 @@ class Workbench:
             job = Job.read(selected)
             self.job, self.path = job, Path(selected)
             self.archived, self.dirty = None, False
+            self.focus_line = self.focus_zone = None
+            self.issues = ()
             self.pages.selection_remove(*self.pages.selection())
             self.signature.set(1)
             self.sheet.set(1)
@@ -150,19 +167,30 @@ class Workbench:
         dialog.transient(self.root)
         dialog.grab_set()
         values = {}
-        for i, (field, label, value) in enumerate((
-            ("name", "Stock name", self.job.stock.name),
-            ("width", "Width (mm)", self.job.stock.width),
-            ("height", "Height (mm)", self.job.stock.height),
-            ("margin", "Edge allowance (mm)", self.job.stock.margin),
-            ("turn", "Turnover", self.job.stock.turn),
-            ("capacity", "Pages per signature", self.job.capacity),
-        )):
+        fields = (
+            ("name", "Stock name", self.job.stock.name, "entry"),
+            ("width", "Width (mm)", self.job.stock.width, "int"),
+            ("height", "Height (mm)", self.job.stock.height, "int"),
+            ("margin", "Edge allowance (mm)", self.job.stock.margin, "int"),
+            ("turn", "Turnover", self.job.stock.turn, "turn"),
+            ("capacity", "Pages per signature", self.job.capacity, "capacity"),
+            ("line_width", "Cut line width (mm, ink stroke)", self.job.press.line_width, "float"),
+            ("gripper_depth", "Gripper no-ink depth (mm)", self.job.press.gripper_depth, "float"),
+            ("gripper_edge", "Gripper edge", self.job.press.gripper_edge, "gripper_edge"),
+            ("fold_guard_width", "Fold guard width (mm, total)", self.job.press.fold_guard_width, "float"),
+        )
+        for i, (field, label, value, kind) in enumerate(fields):
             ttk.Label(dialog, text=label, padding=(12, 6)).grid(row=i, column=0, sticky="w")
             values[field] = tk.StringVar(value=value)
-            if field in ("turn", "capacity"):
-                options = ("long", "short") if field == "turn" else (4, 8, 12, 16)
-                widget = ttk.Combobox(dialog, textvariable=values[field], values=options, state="readonly")
+            if kind == "turn":
+                widget = ttk.Combobox(dialog, textvariable=values[field], values=("long", "short"), state="readonly")
+            elif kind == "capacity":
+                widget = ttk.Combobox(dialog, textvariable=values[field], values=(4, 8, 12, 16), state="readonly")
+            elif kind == "gripper_edge":
+                widget = ttk.Combobox(
+                    dialog, textvariable=values[field],
+                    values=("top", "bottom", "left", "right"), state="readonly",
+                )
             else:
                 widget = ttk.Entry(dialog, textvariable=values[field])
             widget.grid(row=i, column=1, padx=(0, 12), sticky="ew")
@@ -170,18 +198,34 @@ class Workbench:
         def apply():
             try:
                 stock = Stock.read({
-                    key: int(values[key].get()) if key in ("width", "height", "margin") else values[key].get()
-                    for key in ("name", "width", "height", "margin", "turn")
+                    "name": values["name"].get(),
+                    "width": int(values["width"].get()),
+                    "height": int(values["height"].get()),
+                    "margin": int(values["margin"].get()),
+                    "turn": values["turn"].get(),
                 })
-                self.job.configure(stock, int(values["capacity"].get()))
+                press = CuttingSpec.read({
+                    "line_width": float(values["line_width"].get()),
+                    "gripper_depth": float(values["gripper_depth"].get()),
+                    "gripper_edge": values["gripper_edge"].get(),
+                    "fold_guard_width": float(values["fold_guard_width"].get()),
+                })
+                self.job.configure(stock, int(values["capacity"].get()), press=press)
             except ValueError as exc:
                 messagebox.showerror("Paper and fold", str(exc), parent=dialog)
                 return
             self.dirty = True
+            self.focus_line = self.focus_zone = None
             dialog.destroy()
             self.refresh()
 
-        ttk.Button(dialog, text="Reimpose", command=apply).grid(row=len(values), column=1, padx=12, pady=12, sticky="e")
+        ttk.Button(dialog, text="Reimpose", command=apply).grid(row=len(fields), column=1, padx=12, pady=12, sticky="e")
+        ttk.Label(
+            dialog,
+            text="Cut lines whose ink stroke touches the gripper or fold guard block signing and export; "
+                 "choose different paper or limits, then sign the new layout.",
+            wraplength=420, justify="left", padding=(12, 0, 12, 12), foreground="#7a3b2e",
+        ).grid(row=len(fields) + 1, column=0, columnspan=2, sticky="w")
         dialog.bind("<Escape>", lambda _: dialog.destroy())
 
     def sign(self):
@@ -224,28 +268,76 @@ class Workbench:
         self.archived = None
         self.refresh()
 
-    def inspect(self):
+    def inspect(self, focus_line=None, focus_zone=None):
         self.require_current()
         issues = preflight(self.job)
+        self.issues = issues
         if not issues:
-            messagebox.showinfo("Preflight", "All signatures are signed and fit the stock.", parent=self.root)
+            messagebox.showinfo("Preflight", "All signatures are signed, fit the stock and "
+                                            "every cut line clears the device no-ink zones.", parent=self.root)
             return
         dialog = tk.Toplevel(self.root)
         dialog.title("Preflight findings")
-        rows = tk.Listbox(dialog, width=86, height=min(14, len(issues)), exportselection=False)
-        rows.pack(fill="both", expand=True, padx=12, pady=12)
+        dialog.transient(self.root)
+        rows = tk.Listbox(dialog, width=110, height=min(16, len(issues)), exportselection=False)
+        rows.pack(fill="both", expand=True, padx=12, pady=(12, 4))
         for issue in issues:
-            rows.insert("end", f"Signature {issue.signature}  |  {issue.message}")
+            tag = {"cut-conflict": "[CUT BLOCK] ", "trim": "[TRIM] ", "needs-signature": "[SIGN] "}.get(issue.code, "")
+            rows.insert("end", f"Signature {issue.signature}  |  {tag}{issue.message}")
 
         def focus(_):
             selection = rows.curselection()
             if selection:
-                self.signature.set(issues[selection[0]].signature)
-                self.select_signature()
+                self.focus_issue(issues[selection[0]])
                 dialog.destroy()
 
         rows.bind("<Double-Button-1>", focus)
         rows.bind("<Return>", focus)
+        ttk.Label(
+            dialog,
+            text="Double-click an objection to locate its sheet, the device no-ink zone and the conflicting cut line on the canvas.",
+            padding=(12, 0, 12, 8), foreground="#555",
+        ).pack(anchor="w")
+        ttk.Button(dialog, text="Locate selected on canvas", command=lambda: focus(None)).pack(anchor="e", padx=12, pady=(0, 12))
+        target_index = None
+        if focus_line is not None:
+            target_index = next((i for i, issue in enumerate(issues) if issue.line_id == focus_line), None)
+        elif focus_zone is not None:
+            target_index = next((i for i, issue in enumerate(issues) if issue.zone_id == focus_zone), None)
+        if target_index is not None:
+            rows.selection_set(target_index)
+            rows.see(target_index)
+            rows.focus_set()
+
+    def focus_issue(self, issue):
+        """Map a preflight objection back to its canvas zone and cut line."""
+        self.signature.set(issue.signature)
+        self.update_sheet_options()
+        if issue.sheet is not None:
+            self.sheet.set(issue.sheet)
+        if issue.side in ("front", "back"):
+            self.mode.set(issue.side.capitalize())
+        elif self.mode.get() == "Folded":
+            self.mode.set("Front")
+        self.focus_line = issue.line_id
+        self.focus_zone = issue.zone_id
+        self.draw()
+
+    def on_canvas_pick(self, _event=None):
+        """Clicking a drawn zone or cut line opens the matching objection."""
+        if self.archived is not None:
+            messagebox.showinfo(
+                "Archived proof",
+                "This is an archived signed proof. Switch to Current layout to resolve cut-line objections.",
+                parent=self.root,
+            )
+            return
+        item = self.canvas.find_withtag("current")
+        tags = self.canvas.gettags(item[0]) if item else ()
+        line_id = next((tag.split(":", 1)[1] for tag in tags if tag.startswith("cutline:")), None)
+        zone_id = next((tag.split(":", 1)[1] for tag in tags if tag.startswith("zone:")), None)
+        if line_id or zone_id:
+            self.inspect(focus_line=line_id, focus_zone=zone_id)
 
     def export(self):
         self.require_current()
@@ -321,19 +413,34 @@ class Workbench:
         view = "Archived proof" if self.archived else "Signature"
         self.caption.set(f"{view} {signature.number}   ·   {signature.stock.name}")
         state = f"Signed by {approval.signer}   ·   {approval.digest[:12]}" if approval else "Proof required"
-        self.status.set(f"{state}   ·   {signature.capacity} binding slots")
+        plan = evaluate_signature(signature, self.job.press)
+        self.current_plan = plan
+        if plan.conflicts:
+            cut_state = f"Cut lines {len(plan.lines)} · {len(plan.conflicts)} BLOCKED conflict(s)"
+        else:
+            cut_state = f"Cut lines {len(plan.lines)} · no zone conflict"
+        self.status.set(f"{state}   ·   {signature.capacity} binding slots   ·   {cut_state}")
         if self.mode.get() == "Folded":
             self.draw_folded(signature)
         else:
-            self.draw_sheet(signature)
+            self.draw_sheet(signature, plan)
 
-    def draw_sheet(self, signature):
+    def sheet_transform(self, stock):
+        canvas, width, height = self.canvas, stock.width, stock.height
+        cw, ch = canvas.winfo_width(), canvas.winfo_height()
+        scale = max(0.05, min((cw - 44) / stock.width, (ch - 62) / stock.height))
+        x = (cw - stock.width * scale) / 2
+        y = (ch - stock.height * scale) / 2
+        return scale, x, y
+
+    def draw_sheet(self, signature, plan=None):
         canvas, stock = self.canvas, signature.stock
-        width, height = canvas.winfo_width(), canvas.winfo_height()
-        scale = max(0.05, min((width - 44) / stock.width, (height - 62) / stock.height))
-        x, y = (width - stock.width * scale) / 2, (height - stock.height * scale) / 2
+        scale, x, y = self.sheet_transform(stock)
         right, bottom = x + stock.width * scale, y + stock.height * scale
         canvas.create_rectangle(x, y, right, bottom, fill=PAPER, outline=INK)
+        if plan is None:
+            plan = evaluate_signature(signature, self.job.press)
+        self.draw_zones(plan, x, y, scale)
         allowance = stock.margin * scale
         canvas.create_rectangle(x + allowance, y + allowance, right - allowance, bottom - allowance,
                                 outline="#89998e", dash=(4, 3))
@@ -342,7 +449,8 @@ class Workbench:
         sheet = signature.sheets[self.sheet.get() - 1]
         side = self.mode.get().lower()
         canvas.create_text(x, y - 12, anchor="w", fill=INK,
-                           text=f"Sheet {sheet.number}  ·  {side}  ·  {stock.width} × {stock.height} mm")
+                           text=f"Sheet {sheet.number}  ·  {side}  ·  {stock.width} × {stock.height} mm"
+                                f"   —   blue: slitter cut lines, red: blocked")
         selected = self.pages.selection()
         for placement in getattr(sheet, side):
             slot, rect = placement.slot, placement.trim
@@ -366,6 +474,98 @@ class Workbench:
                 canvas.create_text((x0 + x1) / 2, (y0 + y1) / 2,
                                    text="\n".join(slot.page.lines), width=max(1, x1 - x0 - 14),
                                    angle=placement.rotation, justify="center", fill=INK)
+        self.draw_cut_lines(plan, sheet.number, side, x, y, scale)
+        self.draw_focus_marks(plan, x, y, scale)
+
+    def draw_zones(self, plan, ox, oy, scale):
+        """Paint the device no-ink bands with stable zone tags and labels."""
+        canvas = self.canvas
+        for zone in plan.zones:
+            rect = zone.rect
+            zx0, zy0 = ox + rect.x * scale, oy + rect.y * scale
+            zx1, zy1 = zx0 + rect.width * scale, zy0 + rect.height * scale
+            if zone.kind == "gripper":
+                fill, edge_color, stipple = ZONE_GRIPPER_FILL, ZONE_GRIPPER_EDGE, "gray12"
+                label = f"GRIPPER NO-INK · {zone.id} · {rect.width if zone.edge in ('top', 'bottom') else rect.height:g} mm"
+            else:
+                fill, edge_color, stipple = ZONE_FOLD_FILL, ZONE_FOLD_EDGE, "gray12"
+                label = f"FOLD GUARD (SPINE) · {zone.id} · {rect.width:g} mm"
+            tags = ("noink-zone", f"zone:{zone.id}")
+            canvas.create_rectangle(zx0, zy0, zx1, zy1, fill=fill, outline=edge_color,
+                                    width=1.5, dash=(5, 3), stipple=stipple, tags=tags)
+            # Label inside the band when there is room; otherwise just inside
+            # the sheet edge so the stable zone id stays visible.
+            cx, cy = (zx0 + zx1) / 2, (zy0 + zy1) / 2
+            font = ("TkDefaultFont", 8, "bold")
+            if zone.kind == "fold_guard" and (zy1 - zy0) > (zx1 - zx0) * 3:
+                canvas.create_text(cx, cy, text=label, angle=90, fill=edge_color,
+                                   font=font, tags=tags, justify="center")
+            elif zx1 - zx0 >= 110 or zy1 - zy0 >= 16:
+                canvas.create_text(cx, cy, text=label, fill=edge_color, font=font,
+                                   tags=tags, justify="center", width=max(40, min(zx1 - zx0 - 6, 260)))
+            else:
+                canvas.create_text(min(zx0 + 6, self.canvas.winfo_width() - 190),
+                                   max(zy0 + 9, oy + 10), anchor="w", text=label,
+                                   fill=edge_color, font=font, tags=tags)
+
+    def draw_cut_lines(self, plan, sheet_number, side, ox, oy, scale):
+        """Draw every planned cut line with its real mm stroke width.
+
+        The conflict decision comes from ``cutlines.evaluate_signature`` —
+        the exact same plan preflight, signing and export use.
+        """
+        canvas = self.canvas
+        conflict_ids = {conflict.line.id for conflict in plan.conflicts}
+        for line in plan.lines_for(sheet_number, side):
+            x1 = ox + line.x1 * scale
+            y1 = oy + line.y1 * scale
+            x2 = ox + line.x2 * scale
+            y2 = oy + line.y2 * scale
+            width_px = max(1.0, line.width * scale)
+            tags = ("cutline", f"cutline:{line.id}", f"physical:{line.physical_id}")
+            if line.id in conflict_ids:
+                canvas.create_line(x1, y1, x2, y2, fill="#f6c6bd", width=width_px + 7,
+                                    capstyle="round", tags=tags)
+                canvas.create_line(x1, y1, x2, y2, fill=CUT_CONFLICT, width=max(2.2, width_px),
+                                   capstyle="butt", tags=(*tags, "conflict-line"))
+                midx, midy = (x1 + x2) / 2, (y1 + y2) / 2
+                canvas.create_text(midx, midy - 10, text=f"BLOCKED {line.id}", fill=CUT_CONFLICT,
+                                   font=("TkDefaultFont", 8, "bold"), tags=tags, justify="center")
+                for px, py in ((x1, y1), (x2, y2)):
+                    canvas.create_oval(px - 3.5, py - 3.5, px + 3.5, py + 3.5,
+                                       fill=CUT_CONFLICT, outline="white", tags=tags)
+            else:
+                canvas.create_line(x1, y1, x2, y2, fill=CUT_LINE, width=width_px,
+                                   capstyle="butt", tags=tags)
+
+    def draw_focus_marks(self, plan, ox, oy, scale):
+        """Highlight the zone/line named by the selected preflight objection."""
+        canvas = self.canvas
+        if self.focus_zone:
+            zone = plan.zone(self.focus_zone)
+            if zone is not None:
+                rect = zone.rect
+                canvas.create_rectangle(
+                    ox + rect.x * scale - 2, oy + rect.y * scale - 2,
+                    ox + (rect.x + rect.width) * scale + 2, oy + (rect.y + rect.height) * scale + 2,
+                    outline=FOCUS, width=3, dash=(6, 3), tags=("focus-mark",),
+                )
+        if self.focus_line:
+            line = plan.line(self.focus_line)
+            if line is not None:
+                x1 = ox + line.x1 * scale
+                y1 = oy + line.y1 * scale
+                x2 = ox + line.x2 * scale
+                y2 = oy + line.y2 * scale
+                half = max(4.0, line.width * scale / 2 + 4)
+                if line.orientation == "horizontal":
+                    box = (min(x1, x2) - 3, y1 - half, max(x1, x2) + 3, y1 + half)
+                else:
+                    box = (x1 - half, min(y1, y2) - 3, x1 + half, max(y1, y2) + 3)
+                canvas.create_rectangle(*box, outline=FOCUS, width=3, dash=(5, 2), tags=("focus-mark",))
+                canvas.create_text((box[0] + box[2]) / 2, box[1] - 8,
+                                   text=f"Objection line · {line.id}", fill=FOCUS,
+                                   font=("TkDefaultFont", 9, "bold"), tags=("focus-mark",))
 
     def draw_folded(self, signature):
         canvas = self.canvas
@@ -402,10 +602,31 @@ class Workbench:
         self.pages.see(page_id)
 
 
+def cut_check(project):
+    """Headless cutting preflight used by scripts and verification."""
+    job = Job.read(Path(project))
+    blocked = False
+    for signature, plan in ((sig, evaluate_signature(sig, job.press)) for sig in job.layout):
+        print(f"Signature {signature.number}: {len(plan.lines)} cut lines, "
+              f"{len(plan.zones)} no-ink zones, {len(plan.conflicts)} conflict(s)")
+        for zone in plan.zones:
+            rect = zone.rect
+            print(f"  zone {zone.id} [{zone.kind}] rect=({rect.x:g},{rect.y:g},"
+                  f"{rect.width:g},{rect.height:g})")
+        for conflict in plan.conflicts:
+            blocked = True
+            print(f"  BLOCK {conflict.message}")
+    return 1 if blocked else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="Open the FolioImpose desktop workbench")
     parser.add_argument("project", type=Path, nargs="?", default=SAMPLES / "field-notes.json")
+    parser.add_argument("--cut-check", action="store_true",
+                        help="Print cut-line zone conflicts for the project and exit")
     args = parser.parse_args()
+    if args.cut_check:
+        sys.exit(cut_check(args.project))
     job = Job.read(args.project)
     root = tk.Tk()
     Workbench(root, args.project, job)

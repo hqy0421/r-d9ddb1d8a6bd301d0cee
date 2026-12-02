@@ -3,6 +3,17 @@
 from dataclasses import asdict, dataclass
 
 from .manuscript import Page, dimension, identifier
+from .cutlines import (  # noqa: F401  (cut-line planning re-exported with geometry)
+    CuttingSpec,
+    CuttingPlan,
+    CutLine,
+    CutConflict,
+    NoInkZone,
+    evaluate_signature,
+    build_cut_lines,
+    zones_for,
+    line_touches_zone,
+)
 
 
 @dataclass(frozen=True)
