@@ -1,0 +1,130 @@
+{
+  "format": 1,
+  "name": "Marsh Field Notes",
+  "pages": [
+    {
+      "id": "p01",
+      "revision": "r1",
+      "title": "Marsh Field Notes",
+      "lines": [
+        "Lowland Survey Group",
+        "Early summer route edition"
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p02",
+      "revision": "r1",
+      "title": "Route Overview",
+      "lines": [
+        "Begin at the reed gate.",
+        "Return by the raised path."
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p03",
+      "revision": "r1",
+      "title": "Tide Window",
+      "lines": [
+        "Take the eastern walk at low tide.",
+        "Use the numbered stakes for orientation."
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p04",
+      "revision": "r1",
+      "title": "Reed Gate",
+      "lines": [
+        "The entrance is beside the black post.",
+        "Close the gate behind you."
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p05",
+      "revision": "r1",
+      "title": "Footbridge",
+      "lines": [
+        "Look for water marks on the west rail."
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p06",
+      "revision": "r1",
+      "title": "Salt Meadow",
+      "lines": [
+        "Stay on the mown line at the turning."
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p07",
+      "revision": "r1",
+      "title": "Survey Stakes",
+      "lines": [
+        "Count the white stakes from the bridge."
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p08",
+      "revision": "r1",
+      "title": "Water Channels",
+      "lines": [
+        "Pools join at the south end after rain."
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p09",
+      "revision": "r1",
+      "title": "Return Walk",
+      "lines": [
+        "The raised path begins past the bench."
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p10",
+      "revision": "r1",
+      "title": "Field Record",
+      "lines": [
+        "Note the tide, cloud cover and time."
+      ],
+      "width": 135,
+      "height": 200
+    },
+    {
+      "id": "p11",
+      "revision": "r1",
+      "title": "Station Index",
+      "lines": [
+        "Gate 01  Bridge 04  Bench 07"
+      ],
+      "width": 135,
+      "height": 200
+    }
+  ],
+  "stock": {
+    "name": "Mill 425",
+    "width": 425,
+    "height": 301,
+    "margin": 12,
+    "turn": "long"
+  },
+  "capacity": 8,
+  "history": [],
+  "active": []
+}

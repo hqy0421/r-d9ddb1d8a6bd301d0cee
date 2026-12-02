@@ -1,0 +1,11 @@
+{
+  "id": "p03",
+  "revision": "r2",
+  "title": "Corrected Tide Window",
+  "lines": [
+    "Use the western walk at low tide.",
+    "Stake 03 marks the split."
+  ],
+  "width": 135,
+  "height": 200
+}
